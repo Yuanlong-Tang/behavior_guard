@@ -1,0 +1,124 @@
+# ============================================================
+# 安防场景 · 人员行为识别与异常检测 —— 默认配置
+# ============================================================
+
+video:
+  # 输入源，三选一：
+  #   本地视频  "data/videos/xxx.mp4"
+  #   USB 摄像头 0 / 1 / "/dev/video0"
+  #   网络流    "rtsp://admin:密码@192.168.1.64:554/Streaming/Channels/101"
+  source: "data/videos/demo_pan.mp4"
+  width: null            # 需要缩放时填写，null = 保持原始分辨率
+  height: null
+  loop: false            # 视频文件循环播放（做长时间压测时打开）
+  max_frames: null       # 只处理前 N 帧，null = 全部（实时流=不限制）
+
+  # ---- 实时流（USB 摄像头 / RTSP）专用参数 ----
+  live:
+    backend: auto        # auto / ffmpeg / v4l2 / gstreamer
+    rtsp_transport: tcp  # tcp（稳定推荐）/ udp（低延迟但易丢包）
+    low_latency: true    # 给 FFmpeg 加 nobuffer/low_delay/小 max_delay，减少积压
+    open_timeout_s: 8    # 打开超时（FFmpeg 默认可能等几十秒）
+    read_timeout_s: 8    # 读帧超时；连续这么久没新帧就结束/重连
+    reconnect: true      # 断流自动重连（指数退避）
+    max_backoff_s: 10    # 重连最大退避间隔
+    warmup_frames: 2     # 打开后先丢几帧（RTSP 首帧常为花屏/旧帧）
+    fps: null            # 期望帧率，null = 用设备上报值
+    fourcc: null         # USB 摄像头像素格式，如 "MJPG"（很多摄像头只有 MJPG 才能跑 30fps）
+
+detector:
+  weights: "weights/yolov8n.pt"
+  device: "auto"         # auto / cpu / cuda:0
+  imgsz: 640             # 640 平衡精度与速度；小目标场景可提到 960
+  conf: 0.30             # 人员检测置信度阈值
+  iou: 0.50              # NMS 的 IoU 阈值
+  classes: [0]           # 0 = person（COCO）
+  max_det: 60
+  half: false            # cuda 上可开 FP16 提速（约 1.3~1.8x）
+  agnostic_nms: false
+
+tracker:
+  # ultralytics 内置追踪器：bytetrack.yaml（默认，快）/ botsort.yaml（更稳，稍慢）
+  config: "bytetrack.yaml"
+  persist: true
+
+# ------------------------------------------------------------
+# FFT 预处理（亮点加分项）
+#   ① 同态滤波：压制低频光照不均（逆光 / 局部过曝 / 阴影）
+#   ② 陷波滤波：压制周期性条纹噪声（工频干扰、监控摄像头行闪烁）
+#   ③ 自适应门控：只在“照明确实糟糕”的帧上动 FFT，正常曝光帧直接透传
+#      —— 避免无脑增强把小目标对比度削掉造成的召回下降
+# ------------------------------------------------------------
+preprocess:
+  fft:
+    enabled: true
+    # homomorphic：保守、几乎不会伤到原本清晰的画面 → 作为默认
+    # retinex    ：光照均衡更激进，暗场景收益大但会放大噪声，需按现场实测再开
+    method: homomorphic
+    retinex:
+      enabled: false
+      cutoff: 0.06        # 估计照度场的低通截止频率（越小照度场越平滑）
+      target_mean: 115    # 均衡后的目标平均亮度（夜间可再压低到 90~100）
+      gamma: 0.85         # <1 提亮中间调
+      blend: 0.85         # 与原图融合比例
+      max_gain: 4.0       # 增益上限，抑制噪声放大
+    homomorphic:          # method: homomorphic 时生效
+      enabled: true
+      cutoff: 0.10        # 归一化截止频率 D0，越小越只压极低频光照
+      gamma_low: 0.85     # 低频增益 <1 压光照（>1 会整体提亮）
+      gamma_high: 1.25    # 高频增益 >1 提细节
+      blend: 0.60         # 与原图融合比例，越大越激进（建议 0.5~0.8）
+    notch:
+      enabled: false      # 现场有行闪烁/条纹干扰时再打开
+      peaks: 6            # 每帧自动寻找的最强周期峰个数
+      radius: 6           # 陷波半径（频域像素）
+      dc_guard: 12        # 屏蔽中心低频保护半径，避免压掉主体
+    auto_gate:            # 逐帧判断：暗场景 / 过曝场景才做增强
+      enabled: true
+      dark_frac: 0.18     # 暗像素(<60) 占比超过该值 → 认为照度不足
+      bright_frac: 0.25   # 高光像素(>235) 占比超过该值 → 认为过曝
+      dark_level: 60
+      bright_level: 235
+
+behavior:
+  fps_fallback: 25        # 读不到视频 FPS 时使用的时间基准
+  history_len: 90         # 每条轨迹保留的历史帧数
+
+  fall:                   # 摔倒
+    enabled: true
+    ratio_thresh: 1.15    # h/w 小于该值视为“卧倒”（站立约 2~3）
+    min_upright_ratio: 1.6  # 此前必须出现过直立姿态才判定
+    confirm_frames: 6     # 持续 N 帧才确认
+    min_box_height: 40    # 过滤过小的框（像素）
+
+  fight:                  # 打架 / 肢体冲突
+    enabled: true
+    n_frames: 8           # 持续 N 帧
+    dist_ratio: 1.25      # 两人中心距 < dist_ratio * 平均身高 视为贴近
+    speed_ratio: 0.55     # 双方速度 > speed_ratio * 身高/帧 视为剧烈运动
+    cooldown_sec: 3.0
+
+  loiter:                 # 徘徊
+    enabled: true
+    window_sec: 8.0       # 观察窗口
+    max_displacement: 0.8 # 净位移 < 0.8 * 身高
+    min_path_ratio: 2.5   # 路径长度 / 净位移 > 2.5 → 来回游荡
+    min_frames: 24
+
+  intrusion:              # 闯入（禁入区域）
+    enabled: true
+    # 归一化多边形区域（0~1，按画面宽高），留空则使用整幅画面下 1/3
+    zones:
+      - name: "危险区"
+        polygon: [[0.62, 0.35], [0.98, 0.35], [0.98, 0.98], [0.62, 0.98]]
+    confirm_frames: 3
+
+events:
+  cooldown_sec: 2.0       # 同类事件最短报警间隔
+  save_jsonl: "data/outputs/events.jsonl"
+
+output:
+  save_video: true
+  video_path: "data/outputs/annotated.mp4"
+  show: false             # 弹窗预览（无桌面环境请保持 false）
+  draw_zones: true

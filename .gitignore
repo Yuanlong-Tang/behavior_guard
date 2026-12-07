@@ -1,0 +1,11 @@
+# 运行环境与缓存
+env/
+wheels/
+.pipcache/
+__pycache__/
+*.pyc
+*.log
+
+# 产物（可复现，不入库）
+data/outputs/
+runs/

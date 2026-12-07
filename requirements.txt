@@ -1,0 +1,27 @@
+# ---------------------------------------------------------------
+# 安防行为识别系统 · 依赖清单（Python 3.12）
+# torch / torchvision 需要 CUDA 12.8 版本，单独安装（见 scripts/setup_env.sh）：
+#   pip install --find-links https://mirrors.aliyun.com/pytorch-wheels/cu128/ \
+#       "torch==2.9.1+cu128" "torchvision==0.24.1+cu128"
+# ---------------------------------------------------------------
+
+# --- 检测 / 追踪 ---
+ultralytics>=8.3.0          # YOLOv8 + ByteTrack / BoT-SORT
+lap>=0.5.12                 # 匈牙利匹配（ByteTrack 关联）
+filterpy>=1.4.5             # Kalman 滤波（自写 DeepSORT 时用）
+
+# --- 视频 / 数值 ---
+opencv-python>=4.10.0       # 视频流读写、绘图
+numpy>=1.26,<3
+scipy>=1.13                 # 频谱分析辅助工具
+
+# --- 工程化 ---
+pyyaml>=6.0
+tqdm>=4.66
+rich>=13.7
+pandas>=2.2
+matplotlib>=3.8
+pytest>=8.0
+
+# --- 可选 ---
+supervision>=0.21.0         # 画框/区域统计工具
